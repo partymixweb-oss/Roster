@@ -367,6 +367,11 @@
   .avail-row:last-child{border-bottom:none;}
   .avail-day{font-weight:700; font-size:0.86rem; min-width:44px;}
   .week-nav .ghost-btn{white-space:nowrap;}
+  .day-note{display:inline-block; margin-top:4px; padding:2px 7px; border-radius:6px; background:var(--status-open-soft); color:var(--status-open); font-size:0.64rem; font-weight:800; letter-spacing:0.02em; white-space:normal; max-width:110px; line-height:1.25; text-transform:none;}
+  .day-head-btn{border:none; background:transparent; font:inherit; color:inherit; text-transform:inherit; letter-spacing:inherit; cursor:pointer; padding:2px 4px; border-radius:8px; width:100%;}
+  .day-head-btn:hover{background:var(--surface);}
+  .add-day-note{display:block; margin:3px auto 0; font-size:0.6rem; font-weight:700; color:var(--accent); opacity:0.8;}
+  .shift-daynote{font-size:0.8rem; font-weight:800; color:var(--status-open); margin-top:4px;}
   .switch-row{display:inline-flex; align-items:center; gap:8px; font-size:0.84rem; font-weight:700; color:var(--ink-soft); cursor:pointer; padding:4px 6px;}
   input.switch{appearance:none; -webkit-appearance:none; width:40px; height:22px; border-radius:999px; background:var(--border); position:relative; cursor:pointer; margin:0; flex:0 0 auto; transition:background 0.15s ease;}
   input.switch::after{content:''; position:absolute; top:3px; left:3px; width:16px; height:16px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,0.3); transition:left 0.15s ease;}
@@ -486,6 +491,8 @@ function normalizeState(st){
   st.weeks = st.weeks || {};
   st.roleInfo = st.roleInfo || {};
   st.shiftRequests = st.shiftRequests || [];
+  // Notes on particular dates, e.g. "CLOSED" or "OPEN 9–2", keyed by ISO date.
+  st.dayNotes = (st.dayNotes && typeof st.dayNotes === 'object') ? st.dayNotes : {};
   st.staff.forEach(normalizeRates);
   // Dashboard data only arrives for the admin (staff get their own part via ui.myDash).
   if(st.clock){
@@ -744,6 +751,28 @@ function xsViewHTML(r){
       (ui.mgrUnlocked ? '<button class="btn btn-primary" data-action="xs-approve" data-id="' + r.id + '">Approve &amp; add shift</button><button class="btn btn-danger" data-action="xs-decline" data-id="' + r.id + '">Decline</button>' : '') +
       (mine && !ui.mgrUnlocked ? '<button class="btn btn-secondary" data-action="xs-cancel" data-id="' + r.id + '">Cancel request</button>' : '') +
       '<button class="btn btn-secondary" data-action="close-detail">Close</button></div>';
+}
+var DAY_NOTE_PRESETS = ['CLOSED', 'Public holiday', 'OPEN 9–2', 'OPEN 10–4', 'Late night trading', 'Stocktake'];
+function dayNoteFormHTML(iso){
+  var cur = (STATE.dayNotes || {})[iso] || '';
+  return '<h2 class="section-title" style="font-size:0.95rem;">Note for ' + esc(fmtDayDate(iso)) + '</h2>' +
+    '<p class="section-sub">Shows under the date on the roster and the PDF, for everyone. Use it for special hours, like CLOSED or OPEN 9–2.</p>' +
+    '<div class="time-chips">' + DAY_NOTE_PRESETS.map(function(p){ return '<button type="button" class="time-chip" data-action="day-note-chip" data-text="' + esc(p) + '">' + esc(p) + '</button>'; }).join('') + '</div>' +
+    '<label class="field-label">Note (up to 40 characters)</label><input type="text" id="dayNoteText" maxlength="40" value="' + esc(cur) + '" placeholder="e.g. OPEN 9–2">' +
+    '<div class="detail-actions"><button class="btn btn-primary" data-action="day-note-save" data-iso="' + iso + '">Save note</button>' +
+    (cur ? '<button class="btn btn-danger" data-action="day-note-clear" data-iso="' + iso + '">Remove note</button>' : '') +
+    '<button class="btn btn-secondary" data-action="close-detail">Cancel</button></div>';
+}
+function saveDayNote(iso, text){
+  text = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  hideDetail();
+  adminCommit(function(){
+    STATE.dayNotes = STATE.dayNotes || {};
+    if(text) STATE.dayNotes[iso] = text; else delete STATE.dayNotes[iso];
+    // Forget notes more than 90 days old.
+    var old = addDaysISO(todayISO(), -90);
+    Object.keys(STATE.dayNotes).forEach(function(k){ if(k < old) delete STATE.dayNotes[k]; });
+  }, text ? 'Note saved for ' + fmtDayDate(iso) + '.' : 'Note removed.');
 }
 function showDetail(html){
   document.getElementById('detailBox').innerHTML = html;
@@ -1518,7 +1547,8 @@ function buildRosterPdf(weekKey, opts){
   // Only people with at least one shift (or a released one) that week.
   var staff = STATE.staff.filter(function(s){ return days.some(function(d){ return findCell(shifts, s.id, d.key); }); });
   var nameW = 108, hoursW = 46, dayW = (W - 2*M - nameW - hoursW) / 7;
-  var headH = 30;
+  var dayNotesWk = days.map(function(d){ return (STATE.dayNotes || {})[d.iso] || ''; });
+  var headH = dayNotesWk.some(Boolean) ? 41 : 30;
   // The weekly notice is wrapped onto a few lines under the table.
   var notes = weekKey === weekStartKey() ? (STATE.weekNotes || '').trim() : ((STATE.weeks[weekKey] || {}).weekNotes || '').trim();
   var noteLines = [];
@@ -1556,6 +1586,7 @@ function buildRosterPdf(weekKey, opts){
       var cx = colX[i+1] + dayW/2;
       text(d.label, cx, y + 12, 9, true, 'center');
       text(d.date, cx, y + 24, 8, false, 'center');
+      if(dayNotesWk[i]) text(dayNotesWk[i], cx, y + 35, 7.5, true, 'center', dayW - 6);
     });
     text('Hours', W - M - 6, y + 13, 9, true, 'right');
     y += headH; line(M, y, W - M, y, 1);
@@ -2212,6 +2243,7 @@ function shiftCardHTML(shift, opts){
     '</div>' +
     '<div class="shift-time mono">' + fmtTime(shift.start) + ' – ' + fmtTime(shift.end) + '</div>' +
     '<div class="shift-meta">' + shiftRoleBadge(shift) + '</div>' +
+    (day && day.iso && (STATE.dayNotes || {})[day.iso] ? '<div class="shift-daynote">📌 ' + esc(STATE.dayNotes[day.iso]) + '</div>' : '') +
     conflictLine + whoLine + actions +
   '</div>';
 }
@@ -2393,7 +2425,13 @@ function renderFullWeek(){
     });
     rows += '</tr>';
   });
-  var head = '<tr><th>Staff</th>' + viewed.days.map(function(d){ return '<th>' + d.label + '<br>' + d.date + '</th>'; }).join('') + '</tr>';
+  var head = '<tr><th>Staff</th>' + viewed.days.map(function(d){
+    var dn = (STATE.dayNotes || {})[d.iso];
+    var inner = d.label + '<br>' + d.date + (dn ? '<br><span class="day-note">' + esc(dn) + '</span>' : '');
+    return '<th>' + (isAdmin
+      ? '<button type="button" class="day-head-btn" data-action="day-note" data-iso="' + d.iso + '" title="' + (dn ? 'Edit' : 'Add') + ' a note for this day">' + inner + (dn ? '' : '<span class="add-day-note">+ note</span>') + '</button>'
+      : inner) + '</th>';
+  }).join('') + '</tr>';
   out += '<div class="scrollx"><table class="grid' + (isAdmin && ui.copyMode ? ' copy-mode' : '') + '">' + head + rows + '</table></div>';
   return out;
 }
@@ -2912,6 +2950,10 @@ function onClick(e){
     } else { legacyCopy(); }
     return;
   }
+  if(action==='day-note'){ if(!ui.mgrUnlocked) return; showDetail(dayNoteFormHTML(el.getAttribute('data-iso'))); var dnIn = document.getElementById('dayNoteText'); if(dnIn) dnIn.focus(); return; }
+  if(action==='day-note-chip'){ document.getElementById('dayNoteText').value = el.getAttribute('data-text'); return; }
+  if(action==='day-note-save'){ saveDayNote(el.getAttribute('data-iso'), document.getElementById('dayNoteText').value); return; }
+  if(action==='day-note-clear'){ saveDayNote(el.getAttribute('data-iso'), ''); return; }
   if(action==='xs-open'){ if(!ui.me){ toast('Log in first.'); return; } showDetail(xsFormHTML(null)); return; }
   if(action==='xs-chip'){ document.getElementById('xsStart').value = el.getAttribute('data-start'); document.getElementById('xsEnd').value = el.getAttribute('data-end'); return; }
   if(action==='xs-submit'){
@@ -3756,6 +3798,7 @@ document.addEventListener('change', onChange);
 document.addEventListener('keydown', function(e){
   if(e.key !== 'Enter') return;
   if(e.target && e.target.id === 'idPin'){ e.preventDefault(); var b1 = document.querySelector('[data-action="staff-login"]'); if(b1) b1.click(); }
+  if(e.target && e.target.id === 'dayNoteText'){ e.preventDefault(); var b3 = document.querySelector('[data-action="day-note-save"]'); if(b3) b3.click(); }
   if(e.target && e.target.id === 'pinInput'){ e.preventDefault(); var b2 = document.querySelector('[data-action="try-pin"]'); if(b2) b2.click(); }
 });
 
