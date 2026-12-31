@@ -368,10 +368,12 @@
   .avail-day{font-weight:700; font-size:0.86rem; min-width:44px;}
   .week-nav .ghost-btn{white-space:nowrap;}
   .name-cell{display:flex; align-items:center; gap:6px;}
-  .order-btns{display:inline-flex; flex-direction:column; gap:2px; flex:0 0 auto;}
-  .order-btn{border:1px solid var(--border); background:var(--surface); color:var(--ink-soft); font-size:0.55rem; line-height:1; width:22px; height:16px; padding:0; border-radius:5px; cursor:pointer;}
-  .order-btn:hover:not([disabled]){border-color:var(--accent); color:var(--accent);}
-  .order-btn[disabled]{opacity:0.25; cursor:default;}
+  .drag-handle{flex:0 0 auto; border:none; background:transparent; color:var(--muted); font-size:1.15rem; line-height:1; padding:6px 3px; border-radius:6px; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none;}
+  .drag-handle:hover, .drag-handle:focus-visible{color:var(--accent); background:var(--accent-soft); outline:none;}
+  table.grid tr.row-dragging{position:relative; z-index:6; box-shadow:0 8px 24px rgba(27,3,146,0.18);}
+  table.grid tr.row-dragging td{background:var(--accent-soft) !important;}
+  table.grid tr.row-shift{transition:transform 0.15s ease;}
+  body.staff-dragging, body.staff-dragging *{cursor:grabbing !important; user-select:none !important;}
   .day-note{display:inline-block; margin-top:4px; padding:2px 7px; border-radius:6px; background:var(--status-open-soft); color:var(--status-open); font-size:0.64rem; font-weight:800; letter-spacing:0.02em; white-space:normal; max-width:110px; line-height:1.25; text-transform:none;}
   .day-head-btn{border:none; background:transparent; font:inherit; color:inherit; text-transform:inherit; letter-spacing:inherit; cursor:pointer; padding:2px 4px; border-radius:8px; width:100%;}
   .day-head-btn:hover{background:var(--surface);}
@@ -1893,9 +1895,26 @@ function staffSave(action, payload, successMsg, opts){
 // saved roster and save the whole roster. If someone else saved in between,
 // the server says so and the same change is re-applied on top of theirs, so
 // nothing anyone else did is lost.
+// Admin saves run one at a time: a change made while another is still saving
+// shows straight away and is sent as soon as the first one finishes.
+var adminQueue = [], adminBusy = false;
 function adminCommit(mutate, successMsg, opts){
   opts = opts || {};
   if(!ui.adminPin){ toast('Unlock Admin first.'); revertUnsaved(); return; }
+  if(adminBusy){
+    try{ mutate(); render(); }catch(e){}
+    adminQueue.push([mutate, successMsg, opts]);
+    return;
+  }
+  adminBusy = true;
+  runAdminCommit(mutate, successMsg, opts);
+}
+function adminDone(){
+  adminBusy = false;
+  var n = adminQueue.shift();
+  if(n){ adminBusy = true; runAdminCommit(n[0], n[1], n[2]); }
+}
+function runAdminCommit(mutate, successMsg, opts){
   var tries = 0;
   function attempt(baseJson, baseVersion){
     STATE = normalizeState(JSON.parse(baseJson));
@@ -1905,25 +1924,28 @@ function adminCommit(mutate, successMsg, opts){
     setSaving(true);
     server('saveAdminState', [ui.adminPin, next, baseVersion]).then(function(res){
       setSaving(false);
-      if(res && res.error === 'bad_pin'){ lockAdmin(); revertUnsaved(); toast('Admin PIN not accepted — unlock Admin again.'); return; }
+      if(res && res.error === 'bad_pin'){ adminQueue = []; lockAdmin(); revertUnsaved(); toast('Admin PIN not accepted — unlock Admin again.'); adminDone(); return; }
       if(res && res.conflict){
         if(++tries < 4){ attempt(JSON.stringify(res.state), res.version); return; }
-        applyServer(res); if(opts.onFail) opts.onFail(); toast('The roster kept changing — please try that again.'); return;
+        applyServer(res); if(opts.onFail) opts.onFail(); toast('The roster kept changing — please try that again.'); adminDone(); return;
       }
       if(res && res.ok){
         applyServer(res);
-        if(successMsg) toast(successMsg);
+        if(successMsg && !adminQueue.length) toast(successMsg);
         if(opts.onSuccess) opts.onSuccess();
+        adminDone();
         return;
       }
       revertUnsaved();
       if(opts.onFail) opts.onFail();
       toast((res && res.message) || 'That didn\'t save. Please try again.');
+      adminDone();
     }, function(err){
       setSaving(false);
       revertUnsaved();
       if(opts.onFail) opts.onFail();
       toast(failMsg(err));
+      adminDone();
     });
   }
   attempt(SAVED_STATE_JSON, VERSION);
@@ -1983,6 +2005,8 @@ function render(){
       ['data-action','data-staff','data-tier','data-day','data-shift','data-bound','data-ev'].filter(function(a){ return act.hasAttribute(a); })
         .map(function(a){ return '[' + a + '="' + CSS.escape(act.getAttribute(a)) + '"]'; }).join('');
     try{ sel = [act.selectionStart, act.selectionEnd]; }catch(e){}
+  } else if(act && app.contains(act) && act.classList && act.classList.contains('drag-handle')){
+    keep = '.drag-handle[data-staff="' + CSS.escape(act.getAttribute('data-staff')) + '"]';
   }
   var pending = ui.mgrUnlocked ? changeCount() : 0;
   app.innerHTML = renderWeekNotesBanner() + renderIdentityBar() + renderTabs() + renderTabContent() + (pending ? renderPubBar(pending) : '');
@@ -2384,18 +2408,15 @@ function renderFullWeek(){
         (ui.brush ? '<button class="ghost-btn" data-action="clear-brush">Pick another</button>' : '') +
         '<button class="ghost-btn" data-action="toggle-copy-mode" style="margin-left:auto;">Done</button></div>';
     } else {
-      out += '<p class="section-sub" style="margin-top:-4px;">Tip: on a computer you can drag a shift onto other squares to copy it. Changes are collected, then published together.</p>';
+      out += '<p class="section-sub" style="margin-top:-4px;">Tip: drag the ⠿ next to a name to change the order. On a computer you can drag a shift onto other squares to copy it. Shift changes are collected, then published together.</p>';
     }
   }
 
   var gShifts = gridShifts(viewed.key);
   var rows = '';
-  STATE.staff.forEach(function(s, sIdx){
-    rows += '<tr><td>' + (isAdmin
-      ? '<div class="name-cell"><span class="order-btns">' +
-          '<button type="button" class="order-btn" data-action="grid-staff-move" data-dir="-1" data-staff="' + s.id + '"' + (sIdx===0 ? ' disabled' : '') + ' title="Move ' + esc(s.name) + ' up" aria-label="Move ' + esc(s.name) + ' up">▲</button>' +
-          '<button type="button" class="order-btn" data-action="grid-staff-move" data-dir="1" data-staff="' + s.id + '"' + (sIdx===STATE.staff.length-1 ? ' disabled' : '') + ' title="Move ' + esc(s.name) + ' down" aria-label="Move ' + esc(s.name) + ' down">▼</button>' +
-        '</span><span>' + esc(s.name) + '</span></div>'
+  STATE.staff.forEach(function(s){
+    rows += '<tr data-staff-row="' + s.id + '"><td>' + (isAdmin
+      ? '<div class="name-cell"><button type="button" class="drag-handle" data-staff="' + s.id + '" title="Drag to move ' + esc(s.name) + ' up or down" aria-label="Move ' + esc(s.name) + ': drag, or use the up and down arrow keys">⠿</button><span>' + esc(s.name) + '</span></div>'
       : esc(s.name)) + '</td>';
     viewed.days.forEach(function(d){
       var sh = findCell(gShifts, s.id, d.key);
@@ -3823,6 +3844,84 @@ document.addEventListener('input', function(e){
   var k = e.target && e.target.getAttribute && e.target.getAttribute('data-draft');
   if(k) ui.drafts[k] = e.target.value;
 });
+// ---------- drag names up and down (admin, Week tab) ----------
+function saveStaffOrder(ids, movedId){
+  var who = staffByIdRaw(movedId);
+  adminCommit(function(){
+    var pos = {}; ids.forEach(function(id, i){ pos[id] = i; });
+    STATE.staff.sort(function(a, b){ return (pos[a.id] === undefined ? 9999 : pos[a.id]) - (pos[b.id] === undefined ? 9999 : pos[b.id]); });
+  }, who ? who.name + ' moved.' : 'Order saved.');
+}
+function updateStaffDrag(){
+  var d = ui.staffDrag; if(!d) return;
+  var dy = d.y + window.scrollY - d.startY;
+  d.row.style.transform = 'translateY(' + dy + 'px)';
+  var center = d.tops[d.from] + dy + d.hs[d.from] / 2, to = 0;
+  d.rows.forEach(function(r, i){ if(i !== d.from && center > d.tops[i] + d.hs[i] / 2) to++; });
+  d.to = to;
+  d.rows.forEach(function(r, i){
+    if(i === d.from) return;
+    var shift = 0;
+    if(d.from < to && i > d.from && i <= to) shift = -d.hs[d.from];
+    else if(d.from > to && i >= to && i < d.from) shift = d.hs[d.from];
+    r.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+  });
+}
+function staffDragLoop(){
+  var d = ui.staffDrag; if(!d) return;
+  var edge = 70, h = window.innerHeight;
+  if(d.y < edge) window.scrollBy(0, -Math.ceil((edge - d.y) / 5));
+  else if(d.y > h - edge) window.scrollBy(0, Math.ceil((d.y - (h - edge)) / 5));
+  updateStaffDrag();
+  requestAnimationFrame(staffDragLoop);
+}
+document.addEventListener('pointerdown', function(e){
+  var hnd = e.target.closest && e.target.closest('.drag-handle');
+  if(!hnd || !ui.mgrUnlocked || e.button > 0) return;
+  e.preventDefault();
+  var rows = Array.prototype.slice.call(document.querySelectorAll('table.grid tr[data-staff-row]'));
+  var row = hnd.closest('tr'), sy = window.scrollY;
+  ui.staffDrag = {rows: rows, row: row, from: rows.indexOf(row), to: rows.indexOf(row), y: e.clientY, startY: e.clientY + sy,
+    tops: rows.map(function(r){ return r.getBoundingClientRect().top + sy; }), hs: rows.map(function(r){ return r.getBoundingClientRect().height; }),
+    id: hnd.getAttribute('data-staff')};
+  ui.dragging = true;
+  row.classList.add('row-dragging'); document.body.classList.add('staff-dragging');
+  rows.forEach(function(r){ if(r !== row) r.classList.add('row-shift'); });
+  try{ hnd.setPointerCapture(e.pointerId); }catch(err){}
+  requestAnimationFrame(staffDragLoop);
+});
+document.addEventListener('pointermove', function(e){
+  if(!ui.staffDrag) return;
+  e.preventDefault();
+  ui.staffDrag.y = e.clientY;
+});
+function endStaffDrag(cancelled){
+  var d = ui.staffDrag; if(!d) return;
+  ui.staffDrag = null; ui.dragging = false;
+  document.body.classList.remove('staff-dragging');
+  d.rows.forEach(function(r){ r.style.transform = ''; r.classList.remove('row-dragging', 'row-shift'); });
+  if(cancelled || d.to === d.from){ render(); return; }
+  var ids = d.rows.map(function(r){ return r.getAttribute('data-staff-row'); });
+  var moved = ids.splice(d.from, 1)[0];
+  ids.splice(d.to, 0, moved);
+  saveStaffOrder(ids, moved);
+}
+document.addEventListener('pointerup', function(){ endStaffDrag(false); });
+document.addEventListener('pointercancel', function(){ endStaffDrag(true); });
+// Keyboard: focus the ⠿ and press up / down. Escape cancels a drag.
+document.addEventListener('keydown', function(e){
+  if(e.key === 'Escape' && ui.staffDrag){ endStaffDrag(true); return; }
+  var hnd = e.target && e.target.closest && e.target.closest('.drag-handle');
+  if(!hnd || !ui.mgrUnlocked || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  e.preventDefault();
+  var id = hnd.getAttribute('data-staff');
+  var ids = STATE.staff.map(function(s){ return s.id; }), i = ids.indexOf(id), j = i + (e.key === 'ArrowUp' ? -1 : 1);
+  if(i < 0 || j < 0 || j >= ids.length) return;
+  ids.splice(i, 1); ids.splice(j, 0, id);
+  saveStaffOrder(ids, id);
+  setTimeout(function(){ var again = document.querySelector('.drag-handle[data-staff="' + id + '"]'); if(again) again.focus(); }, 0);
+});
+
 document.addEventListener('click', onClick);
 document.addEventListener('change', onChange);
 document.addEventListener('keydown', function(e){
