@@ -367,6 +367,11 @@
   .avail-row:last-child{border-bottom:none;}
   .avail-day{font-weight:700; font-size:0.86rem; min-width:44px;}
   .week-nav .ghost-btn{white-space:nowrap;}
+  .name-cell{display:flex; align-items:center; gap:6px;}
+  .order-btns{display:inline-flex; flex-direction:column; gap:2px; flex:0 0 auto;}
+  .order-btn{border:1px solid var(--border); background:var(--surface); color:var(--ink-soft); font-size:0.55rem; line-height:1; width:22px; height:16px; padding:0; border-radius:5px; cursor:pointer;}
+  .order-btn:hover:not([disabled]){border-color:var(--accent); color:var(--accent);}
+  .order-btn[disabled]{opacity:0.25; cursor:default;}
   .day-note{display:inline-block; margin-top:4px; padding:2px 7px; border-radius:6px; background:var(--status-open-soft); color:var(--status-open); font-size:0.64rem; font-weight:800; letter-spacing:0.02em; white-space:normal; max-width:110px; line-height:1.25; text-transform:none;}
   .day-head-btn{border:none; background:transparent; font:inherit; color:inherit; text-transform:inherit; letter-spacing:inherit; cursor:pointer; padding:2px 4px; border-radius:8px; width:100%;}
   .day-head-btn:hover{background:var(--surface);}
@@ -2385,8 +2390,13 @@ function renderFullWeek(){
 
   var gShifts = gridShifts(viewed.key);
   var rows = '';
-  STATE.staff.forEach(function(s){
-    rows += '<tr><td>' + esc(s.name) + '</td>';
+  STATE.staff.forEach(function(s, sIdx){
+    rows += '<tr><td>' + (isAdmin
+      ? '<div class="name-cell"><span class="order-btns">' +
+          '<button type="button" class="order-btn" data-action="grid-staff-move" data-dir="-1" data-staff="' + s.id + '"' + (sIdx===0 ? ' disabled' : '') + ' title="Move ' + esc(s.name) + ' up" aria-label="Move ' + esc(s.name) + ' up">▲</button>' +
+          '<button type="button" class="order-btn" data-action="grid-staff-move" data-dir="1" data-staff="' + s.id + '"' + (sIdx===STATE.staff.length-1 ? ' disabled' : '') + ' title="Move ' + esc(s.name) + ' down" aria-label="Move ' + esc(s.name) + ' down">▼</button>' +
+        '</span><span>' + esc(s.name) + '</span></div>'
+      : esc(s.name)) + '</td>';
     viewed.days.forEach(function(d){
       var sh = findCell(gShifts, s.id, d.key);
       var edState = isAdmin ? cellEditState(viewed.key, s.id, d.key, sh) : null;
@@ -3463,6 +3473,17 @@ function onClick(e){
     render();
     return;
   }
+  if(action==='grid-staff-move'){
+    if(!ui.mgrUnlocked) return;
+    var gmId = el.getAttribute('data-staff'), gmDir = Number(el.getAttribute('data-dir'));
+    var gmWho = staffByIdRaw(gmId);
+    adminCommit(function(){
+      var i = STATE.staff.findIndex(function(s){ return s.id===gmId; }), j = i + gmDir;
+      if(i < 0 || j < 0 || j >= STATE.staff.length) return;
+      var tmp = STATE.staff[i]; STATE.staff[i] = STATE.staff[j]; STATE.staff[j] = tmp;
+    }, gmWho ? gmWho.name + ' moved ' + (gmDir < 0 ? 'up' : 'down') + '.' : '');
+    return;
+  }
   if(action==='draft-staff-move-up' || action==='draft-staff-move-down'){
     var moveSid = el.getAttribute('data-staff');
     var moveIdx = ui.mgrDraft.staff.findIndex(function(s){ return s.id===moveSid; });
@@ -3594,6 +3615,15 @@ function mergeStaff(base, mine, theirs){
     else if(t[s.id]) out.push(t[s.id]);
   });
   theirs.forEach(function(s){ if(!seen[s.id] && !b[s.id]) out.push(s); });
+  // Order: keep the draft's order only if it was reordered there; otherwise
+  // follow the latest saved order (e.g. names moved on the Week page).
+  var ids = function(arr){ return arr.map(function(s){ return s.id; }).filter(function(id){ return b[id] && t[id]; }).join('|'); };
+  if(ids(mine.filter(function(s){ return t[s.id]; })) === ids(base.filter(function(s){ return t[s.id]; }))){
+    var pos = {}; theirs.forEach(function(s, i){ pos[s.id] = i; });
+    var inTheirs = out.filter(function(s){ return pos[s.id] !== undefined; }).sort(function(a, x){ return pos[a.id] - pos[x.id]; });
+    var added = out.filter(function(s){ return pos[s.id] === undefined; });
+    out = inTheirs.concat(added);
+  }
   return out;
 }
 function mergeShifts(base, mine, theirs){
