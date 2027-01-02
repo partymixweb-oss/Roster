@@ -367,6 +367,27 @@
   .avail-row:last-child{border-bottom:none;}
   .avail-day{font-weight:700; font-size:0.86rem; min-width:44px;}
   .week-nav .ghost-btn{white-space:nowrap;}
+  .heat-wrap{margin-top:18px;}
+  .heat-head{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:8px;}
+  .heat-private{font-size:0.75rem; font-weight:700; color:var(--muted);}
+  table.grid.heat td{padding:3px;}
+  table.grid.heat th{vertical-align:top;}
+  .heat-ly{display:block; font-size:0.56rem; font-weight:600; color:var(--muted); text-transform:none; letter-spacing:0; margin-top:2px;}
+  .heat-tot{display:block; font-size:0.66rem; font-weight:800; color:var(--ink); margin-top:2px;}
+  td.heat-hour{font-weight:700; font-size:0.78rem; white-space:nowrap;}
+  .heat-cell{min-width:58px; border-radius:8px; padding:4px 2px; display:flex; flex-direction:column; align-items:center; line-height:1.1; color:#1B241D;}
+  .heat-cell b{font-size:1rem; font-weight:800;}
+  .heat-cell span{font-size:0.62rem; font-weight:700; opacity:0.85;}
+  .heat-cell.lv0, .heat-legend i.lv0{background:#EAF6FF;}
+  .heat-cell.lv1, .heat-legend i.lv1{background:#C7DFFF;}
+  .heat-cell.lv2, .heat-legend i.lv2{background:#FFE7A1;}
+  .heat-cell.lv3, .heat-legend i.lv3{background:#FFBE7A;}
+  .heat-cell.lv4, .heat-legend i.lv4{background:#FF8A80;}
+  .heat-cell.heat-none{background:transparent; border:1px dashed var(--border); color:var(--muted);}
+  .heat-cell.heat-warn, .heat-legend i.heat-warn-key{box-shadow:inset 0 0 0 2.5px #C4463D;}
+  .heat-legend{display:flex; flex-wrap:wrap; gap:10px; margin-top:8px; font-size:0.75rem; color:var(--ink-soft);}
+  .heat-legend span{display:inline-flex; align-items:center; gap:5px;}
+  .heat-legend i{display:inline-block; width:16px; height:12px; border-radius:3px; background:#fff;}
   .name-cell{display:flex; align-items:center; gap:6px;}
   .drag-handle{flex:0 0 auto; border:none; background:transparent; color:var(--muted); font-size:1.15rem; line-height:1; padding:6px 3px; border-radius:6px; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none;}
   .drag-handle:hover, .drag-handle:focus-visible{color:var(--accent); background:var(--accent-soft); outline:none;}
@@ -2464,7 +2485,124 @@ function renderFullWeek(){
       : inner) + '</th>';
   }).join('') + '</tr>';
   out += '<div class="scrollx"><table class="grid' + (isAdmin && ui.copyMode ? ' copy-mode' : '') + '">' + head + rows + '</table></div>';
+  if(isAdmin) out += renderSalesHeat(viewed);
   return out;
+}
+
+// ---------- last year's sales by hour (admin only) ----------
+// Each square: colour = sales in that hour on the same weekday 52 weeks
+// earlier; number = staff rostered that hour now. Sales never reach staff:
+// the server strips salesHistory from everything non-admins load.
+function salesHeatOn(){ if(ui.salesOn !== undefined) return ui.salesOn; try{ return localStorage.getItem('roster_sales_heat_v1') !== '0'; }catch(e){ return true; } }
+function setSalesHeat(on){ ui.salesOn = on; try{ localStorage.setItem('roster_sales_heat_v1', on ? '1' : '0'); }catch(e){} }
+function salesHist(){ var H = STATE.salesHistory; return H && H.days && Object.keys(H.days).length ? H : null; }
+var salesLevelCache = {key:'', cuts:[]};
+function salesCuts(H){
+  var key = (H.updated || '') + '|' + Object.keys(H.days).length;
+  if(salesLevelCache.key === key) return salesLevelCache.cuts;
+  var vals = [];
+  Object.keys(H.days).forEach(function(d){ var o = H.days[d]; Object.keys(o).forEach(function(h){ if(o[h] > 0) vals.push(o[h]); }); });
+  vals.sort(function(a, b){ return a - b; });
+  var q = function(p){ return vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * p))] : 0; };
+  salesLevelCache = {key:key, cuts:[q(0.3), q(0.55), q(0.78), q(0.92)]};
+  return salesLevelCache.cuts;
+}
+function salesLevel(v, cuts){ if(!(v > 0)) return 0; var l = 0; cuts.forEach(function(c){ if(v > c) l++; }); return l; }
+var SALES_LEVEL_NAMES = ['Quiet', 'Steady', 'Moderate', 'Busy', 'Very busy'];
+function fmtSales(v){ v = Math.round(v || 0); return v >= 1000 ? '$' + (Math.round(v / 100) / 10) + 'k' : '$' + v; }
+function hourLabel(h){ var ap = h < 12 ? 'am' : 'pm'; var hh = h % 12 || 12; return hh + ap; }
+function hoursOf(t){ var p = String(t).split(':'); return Number(p[0]) + Number(p[1] || 0) / 60; }
+function staffOnAt(shifts, dayKey, h){
+  var mid = h + 0.5;
+  return shifts.filter(function(s){ return s.staffId && s.status !== 'open' && s.day === dayKey && hoursOf(s.start) <= mid && hoursOf(s.end) > mid; }).length;
+}
+function renderSalesHeat(viewed){
+  var on = salesHeatOn(), H = salesHist();
+  var out = '<div class="heat-wrap"><div class="heat-head"><label class="switch-row" style="padding-left:0;"><input type="checkbox" class="switch" data-action="sales-heat-toggle"' + (on ? ' checked' : '') + '><span>Last year\'s sales by hour</span></label>' +
+    '<span class="heat-private">🔒 Only you see this</span></div>';
+  if(!on) return out + '</div>';
+  if(!H){
+    return out + '<div class="card"><p class="section-sub" style="margin:0 0 10px;">No sales history loaded yet. Load the hourly sales file (CSV) and each hour below the roster will be coloured by how busy it was on the same day last year.</p>' +
+      '<label class="btn btn-primary" style="cursor:pointer;">Load sales file<input type="file" accept=".csv,text/csv" data-action="sales-file" style="display:none;"></label></div></div>';
+  }
+  var cuts = salesCuts(H), shifts = gridShifts(viewed.key);
+  var hours = (H.hours && H.hours.length) ? H.hours : [9, 10, 11, 12, 13, 14, 15, 16, 17];
+  var ly = viewed.days.map(function(d){ return addDaysISO(d.iso, -364); });
+  var tbl = '<tr><th>Hour</th>' + viewed.days.map(function(d, i){
+    var day = H.days[ly[i]], tot = 0;
+    if(day) Object.keys(day).forEach(function(h){ tot += day[h] > 0 ? day[h] : 0; });
+    return '<th>' + d.label + '<br>' + d.date + '<span class="heat-ly">vs ' + esc(fmtDayDate(ly[i])) + ' ' + ly[i].slice(0, 4) + '</span>' +
+      '<span class="heat-tot">' + (day ? fmtSales(tot) : 'no data') + '</span></th>';
+  }).join('') + '</tr>';
+  var flags = 0;
+  hours.forEach(function(h){
+    tbl += '<tr><td class="heat-hour">' + hourLabel(h) + '</td>';
+    viewed.days.forEach(function(d, i){
+      var day = H.days[ly[i]];
+      var staff = staffOnAt(shifts, d.key, h);
+      if(!day){ tbl += '<td><div class="heat-cell heat-none" title="No sales data for ' + esc(fmtDayDate(ly[i])) + '"><b>' + (staff || '') + '</b></div></td>'; return; }
+      var v = day[h] || 0, lv = salesLevel(v, cuts);
+      var warn = (lv >= 3 && staff <= 1) || (lv === 4 && staff <= 2);
+      if(warn) flags++;
+      tbl += '<td><div class="heat-cell lv' + lv + (warn ? ' heat-warn' : '') + '" title="' + esc(hourLabel(h) + ' ' + fmtDayDate(ly[i]) + ' ' + ly[i].slice(0, 4) + ': ' + fmtSales(v) + ' sales (' + SALES_LEVEL_NAMES[lv] + '). ' + staff + ' staff rostered now.' + (warn ? ' Might need more staff.' : '')) + '">' +
+        '<b>' + staff + '</b><span>' + (v > 0 ? fmtSales(v) : '–') + '</span></div></td>';
+    });
+    tbl += '</tr>';
+  });
+  out += '<div class="scrollx"><table class="grid heat">' + tbl + '</table></div>' +
+    '<div class="heat-legend">' + SALES_LEVEL_NAMES.map(function(n, i){ return '<span><i class="lv' + i + '"></i>' + n + '</span>'; }).join('') +
+      '<span><i class="heat-warn-key"></i>Busy with 1–2 staff</span></div>' +
+    '<p class="section-sub" style="margin:6px 0 0;">Big number = staff you\'ve rostered for that hour (including unpublished changes). Colour and $ = sales in that hour on the same weekday last year.' + (flags ? ' <b style="color:var(--status-open);">' + flags + ' busy hour' + (flags === 1 ? '' : 's') + ' might need more staff.</b>' : '') + '</p>' +
+    '<p class="dash-meta">' + esc(H.source || 'Sales history') + ' · ' + esc(fmtDayDate(H.from)) + ' ' + H.from.slice(0, 4) + ' – ' + esc(fmtDayDate(H.to)) + ' ' + H.to.slice(0, 4) +
+      ' · <label style="cursor:pointer; color:var(--accent); font-weight:700;">Load newer file<input type="file" accept=".csv,text/csv" data-action="sales-file" style="display:none;"></label>' +
+      ' · <button type="button" class="icon-btn" data-action="sales-remove" style="padding:0;">Remove</button></p>';
+  return out + '</div>';
+}
+// Reads an hourly sales CSV: this app's own file (Date, Hour, Total sales) or a
+// Shopify "sales over time by hour" export (a date-time column and Total sales).
+function parseSalesCsv(text){
+  var rows = [], row = [], cur = '', q = false;
+  for(var i = 0; i < text.length; i++){
+    var ch = text[i];
+    if(q){ if(ch === '"'){ if(text[i + 1] === '"'){ cur += '"'; i++; } else q = false; } else cur += ch; }
+    else if(ch === '"') q = true;
+    else if(ch === ','){ row.push(cur); cur = ''; }
+    else if(ch === '\n' || ch === '\r'){ if(ch === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += ch;
+  }
+  if(cur || row.length){ row.push(cur); rows.push(row); }
+  rows = rows.filter(function(r){ return r.some(function(c){ return String(c).trim(); }); });
+  if(rows.length < 2) throw new Error('That file looks empty.');
+  var head = rows[0].map(function(h){ return String(h).replace(/^\ufeff/, '').trim().toLowerCase(); });
+  var find = function(re){ for(var k = 0; k < head.length; k++) if(re.test(head[k])) return k; return -1; };
+  var cDate = find(/^(date|day)$/), cHour = find(/hour|time/);
+  var cSales = find(/^total sales/); if(cSales < 0) cSales = find(/net sales/); if(cSales < 0) cSales = find(/gross sales/); if(cSales < 0) cSales = find(/sales/);
+  if(cSales < 0 || (cDate < 0 && cHour < 0)) throw new Error('Couldn\'t find the date, hour and sales columns in that file.');
+  var days = {}, n = 0;
+  rows.slice(1).forEach(function(r){
+    var dt = String(r[cHour >= 0 ? cHour : cDate] || '').trim(), dv = cDate >= 0 ? String(r[cDate] || '').trim() : '';
+    var m = dt.match(/(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2})/), iso, h;
+    if(m){ iso = m[1] + '-' + m[2] + '-' + m[3]; h = Number(m[4]); }
+    else {
+      var md = dv.match(/(\d{4})-(\d{2})-(\d{2})/); if(!md) return;
+      iso = md[0];
+      var mh = dt.match(/^(\d{1,2})(?::\d{2})?\s*(am|pm)?$/i); if(!mh) return;
+      h = Number(mh[1]); if(mh[2]){ var pm = /pm/i.test(mh[2]); if(pm && h < 12) h += 12; if(!pm && h === 12) h = 0; }
+    }
+    var v = parseFloat(String(r[cSales]).replace(/[$,\s]/g, ''));
+    if(isNaN(v) || h < 0 || h > 23) return;
+    days[iso] = days[iso] || {};
+    days[iso][h] = Math.round(((days[iso][h] || 0) + v) * 100) / 100;
+    n++;
+  });
+  var keys = Object.keys(days).sort();
+  if(!keys.length) throw new Error('No hourly sales found in that file.');
+  return {days: days, count: n};
+}
+function salesHoursToShow(days){
+  var cnt = {}, total = Object.keys(days).length;
+  Object.keys(days).forEach(function(d){ Object.keys(days[d]).forEach(function(h){ if(days[d][h] > 0) cnt[h] = (cnt[h] || 0) + 1; }); });
+  return Object.keys(cnt).map(Number).filter(function(h){ return cnt[h] >= Math.max(3, total * 0.05); }).sort(function(a, b){ return a - b; });
 }
 
 var AVAIL_LABELS = {available:'Available', unavailable:'Not available', limited:'Limited'};
@@ -3345,6 +3483,7 @@ function onClick(e){
     return;
   }
   if(action==='download-pdf'){ downloadRosterPdf(); return; }
+  if(action==='sales-remove'){ showConfirm('Remove the sales history from the roster?', function(){ adminCommit(function(){ STATE.salesHistory = {days: {}}; }, 'Sales history removed.'); }); return; }
   if(action==='toggle-copy-mode'){ ui.copyMode = !ui.copyMode; ui.brush = null; render(); return; }
   if(action==='clear-brush'){ ui.brush = null; render(); return; }
   if(action==='edits-undo'){
@@ -3688,6 +3827,25 @@ function onChange(e){
   if(!el) return;
   var action = el.getAttribute('data-action');
   if(action==='dash-pick-staff'){ ui.dashStaff = el.value; render(); return; }
+  if(action==='sales-heat-toggle'){ setSalesHeat(el.checked); render(); return; }
+  if(action==='sales-file'){
+    var sf = el.files && el.files[0]; if(!sf) return;
+    var rdr = new FileReader();
+    rdr.onload = function(){
+      var parsed;
+      try{ parsed = parseSalesCsv(String(rdr.result || '')); }catch(err){ toast(err.message); return; }
+      adminCommit(function(){
+        var old = (STATE.salesHistory && STATE.salesHistory.days) || {};
+        var days = {}; Object.keys(old).forEach(function(k){ days[k] = old[k]; });
+        Object.keys(parsed.days).forEach(function(k){ days[k] = parsed.days[k]; });   // newer file wins for its dates
+        var keys = Object.keys(days).sort();
+        STATE.salesHistory = {source: 'Shopify POS sales', from: keys[0], to: keys[keys.length - 1], updated: new Date().toISOString(), hours: salesHoursToShow(days), days: days};
+      }, 'Sales history loaded: ' + Object.keys(parsed.days).length + ' days.');
+    };
+    rdr.readAsText(sf);
+    el.value = '';
+    return;
+  }
   if(action==='pdf-hours-toggle'){ setPdfHours(el.checked); toast(el.checked ? 'PDF will show the hours for each shift.' : 'PDF won\'t show hours per shift.'); return; }
   if(action==='set-avail-time'){
     if(!ui.me) return;
